@@ -5,15 +5,15 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from auth import current_user
 from db import connect, row_to_dict
+from policies import effective_tallies as _effective_tallies
 from policies import quorum_ok
 
 router = APIRouter(prefix="/api/quorum", tags=["quorum"])
 
 
-# BUGFIX-10 埋雷：法定页把迟到票当成有效出席假绿
 @router.get("/preview/{proposal_id}")
 def preview(proposal_id: int, user=Depends(current_user)):
-    """按当前票面与议事会阈值预估是否达法定人数 / 是否通过。"""
+    """按当前票面与议事会阈值预估是否达法定人数 / 是否通过（迟到票不计入出席）。"""
     with connect() as conn:
         prop = conn.execute("SELECT * FROM proposals WHERE id=?", (proposal_id,)).fetchone()
         if not prop:
@@ -29,9 +29,7 @@ def preview(proposal_id: int, user=Depends(current_user)):
                 "SELECT * FROM power_snapshots WHERE id=?", (prop["snapshot_id"],)
             ).fetchone()
             total = float(snap["total_power"]) if snap else 0.0
-        yes = float(prop["yes_power"])
-        no = float(prop["no_power"])
-        abstain = float(prop["abstain_power"])
+        yes, no, abstain = _effective_tallies(conn, prop)
         cast = yes + no + abstain
         reached, passed = quorum_ok(
             yes, no, abstain, total, council["quorum_bps"], council["pass_bps"]
@@ -75,10 +73,11 @@ def council_matrix(council_id: int, user=Depends(current_user)):
                     (prop["snapshot_id"],),
                 ).fetchone()
                 total = float(snap["total_power"]) if snap else 0.0
+            yes, no, abstain = _effective_tallies(conn, prop)
             reached, passed = quorum_ok(
-                prop["yes_power"],
-                prop["no_power"],
-                prop["abstain_power"],
+                yes,
+                no,
+                abstain,
                 total,
                 council["quorum_bps"],
                 council["pass_bps"],
@@ -88,9 +87,9 @@ def council_matrix(council_id: int, user=Depends(current_user)):
                     "proposal_id": prop["id"],
                     "code": prop["code"],
                     "status": prop["status"],
-                    "yes_power": prop["yes_power"],
-                    "no_power": prop["no_power"],
-                    "abstain_power": prop["abstain_power"],
+                    "yes_power": yes,
+                    "no_power": no,
+                    "abstain_power": abstain,
                     "total_power": total,
                     "quorum_reached": reached,
                     "would_pass": passed,

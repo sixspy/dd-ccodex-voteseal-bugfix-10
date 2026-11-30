@@ -43,9 +43,18 @@ def cast_ballot(body: BallotIn, user=Depends(require_roles("admin", "delegate"))
         try:
             prop = conn.execute("SELECT * FROM proposals WHERE id=?", (body.proposal_id,)).fetchone()
             assert_proposal_status(prop, "voting")
-            # BUGFIX-10 埋雷：投票写入跳过截止校验
-            # if prop["voting_ends_at"] and time.time() > prop["voting_ends_at"]:
-            #     raise HTTPException(409, "投票已截止")
+            # voteseal-bugfix-10 截止修锚：截 —— 截止后选票整笔拒写，正式票面零增（甲路径）。
+            # 截止校验与选票写入在同一状态门禁、同一争用锁事务内联查，跨 proposals/ballots 表拒写。
+            ends_at = prop["voting_ends_at"]
+            if ends_at is not None and time.time() >= ends_at:
+                audit(
+                    conn,
+                    user["username"],
+                    "ballot.reject",
+                    body.code,
+                    f"proposal={body.proposal_id} deadline={ends_at}",
+                )
+                raise HTTPException(409, "投票已截止，选票拒写")
             if conn.execute(
                 "SELECT 1 FROM ballots WHERE proposal_id=? AND voter=?",
                 (body.proposal_id, body.voter),

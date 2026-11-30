@@ -8,7 +8,13 @@ from pydantic import BaseModel, Field
 
 from auth import current_user, require_roles
 from db import audit, connect, row_to_dict, rows_to_list
-from policies import assert_council_active, assert_proposal_status, assert_snapshot_status, quorum_ok
+from policies import (
+    assert_council_active,
+    assert_proposal_status,
+    assert_snapshot_status,
+    effective_tallies,
+    quorum_ok,
+)
 
 router = APIRouter(prefix="/api/proposals", tags=["proposals"])
 
@@ -109,9 +115,7 @@ def tally_proposal(proposal_id: int, user=Depends(require_roles("admin", "delega
             "SELECT * FROM power_snapshots WHERE id=?", (prop["snapshot_id"],)
         ).fetchone()
         reached, passed = quorum_ok(
-            prop["yes_power"],
-            prop["no_power"],
-            prop["abstain_power"],
+            *effective_tallies(conn, prop),
             snap["total_power"],
             council["quorum_bps"],
             council["pass_bps"],
